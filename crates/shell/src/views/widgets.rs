@@ -31,6 +31,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Devices => {
+                let n = st.net.devices.iter().filter(|d| d.connected).count().max(1);
+                (350.0, (PAD * 2.0 + 38.0 + n as f32 * 64.0 + 44.0).min(max).min(460.0))
+            }
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -131,6 +135,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Devices => devices(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -198,7 +203,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     let Some(w) = &st.weather else { return };
     let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
     let mut h = a.cut_top(64.0);
-    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
+    draw_sky(ui.p, h.cut_left(58.0).center(48.0, 48.0), w.sky, w.day, c);
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
@@ -217,7 +222,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.card(hours);
     for (r, (h, t, s, rain)) in hours.inset(8.0, 8.0).columns(7, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
         ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
-        ui.p.text(sky_glyph(*s, (6..21).contains(h)), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, smooth_compose::Align::Center));
+        draw_sky(ui.p, rect(r.x, r.y + 18.0, r.w, 24.0).center(22.0, 22.0), *s, (6..21).contains(h), c);
         ui.center(&degrees(st, *t), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
         ui.center(&if *rain >= 10.0 { smooth_core::i18n::percent(rain.round()) } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
     }
@@ -227,13 +232,60 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         let mut r = a.cut_top(27.0);
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
         ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
-        ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, smooth_compose::Align::Center));
+        draw_sky(ui.p, r.cut_left(34.0).center(20.0, 20.0), *s, true, c);
         ui.right(&degrees(st, *l), r.cut_left(38.0), 12.5, 400, c.dim);
         ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 600, c.text);
         let b = rect(r.x + 10.0, r.cy() - 2.5, r.w - 14.0, 5.0);
         let k = (hi - lo).max(1.0);
         ui.p.fill(b, 2.5, c.track);
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
+    }
+}
+
+fn devices(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = a.cut_top(28.0);
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::REFRESH, tr("Refresh"), Act::RefreshDevices);
+    ui.text(tr("Device batteries"), head, 15.0, 600, c.text);
+    a.cut_top(8.0);
+    let foot = a.cut_bottom(34.0);
+    a.cut_bottom(10.0);
+    ui.button(foot, None, tr("Bluetooth settings"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
+
+    let connected: Vec<_> = st.net.devices.iter().filter(|d| d.connected).collect();
+    if connected.is_empty() {
+        ui.card(a.cut_top(68.0));
+        let msg = if st.net.bluetooth == Some(false) { tr("Bluetooth is off") } else { tr("No connected Bluetooth devices with battery info") };
+        ui.center(msg, rect(a.x, a.y - 68.0, a.w, 68.0).inset(14.0, 0.0), 12.5, 400, c.dim);
+        return;
+    }
+    for d in connected {
+        let r = a.cut_top(62.0).inset(0.0, 4.0);
+        if r.h <= 0.0 {
+            break;
+        }
+        ui.card(r);
+        let mut q = r.inset(14.0, 10.0);
+        let badge = q.cut_left(32.0).center(32.0, 32.0);
+        ui.p.fill(badge, 10.0, c.track);
+        ui.p.icon(device_glyph(&d.name), badge, 15.0, c.text);
+        q.cut_left(10.0);
+        let mut top = q.cut_top(20.0);
+        match d.battery {
+            Some(pct) => {
+                let col = battery_color(&c, pct);
+                ui.right(&smooth_core::i18n::percent(pct), top.cut_right(48.0), 13.0, 600, col);
+                ui.text(&d.name, top, 13.0, 600, c.text);
+                let b = rect(q.x, q.bottom() - 8.0, q.w, 6.0);
+                ui.p.fill(b, 3.0, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * pct as f32 / 100.0).max(6.0), b.h), 3.0, col);
+            }
+            None => {
+                ui.right(tr("Connected"), top.cut_right(86.0), 12.0, 400, c.dim);
+                ui.text(&d.name, top, 13.0, 600, c.text);
+                ui.text(tr("Battery level unavailable"), q, 11.5, 400, c.faint);
+            }
+        }
     }
 }
 fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {

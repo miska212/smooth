@@ -319,8 +319,35 @@ fn paired() -> Vec<Bluetooth> {
                 .collect())
         };
         for (name, v) in levels().unwrap_or_default() {
-            if let Some(d) = out.iter_mut().find(|d| d.connected && name.starts_with(&d.name)) {
+            let nl = name.to_lowercase();
+            if let Some(d) = out.iter_mut().find(|d| {
+                let dl = d.name.to_lowercase();
+                d.connected && (nl.starts_with(&dl) || dl.starts_with(&nl) || nl.contains(&dl))
+            }) {
                 d.battery = Some(v.min(100));
+            }
+        }
+        // Some Bluetooth LE / wireless HID peripherals expose battery on HID PnP nodes instead of BTH.
+        if out.iter().any(|d| d.connected && d.battery.is_none()) {
+            let hid_levels = || -> Result<Vec<(String, u8)>> {
+                let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone()].into();
+                let all = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"HID\""), &props, DeviceInformationKind::Device)?.join()?;
+                Ok(all
+                    .into_iter()
+                    .filter_map(|d| {
+                        let v = d.Properties().ok()?.Lookup(BATTERY).ok()?.cast::<windows::Foundation::IReference<u8>>().ok()?.Value().ok()?;
+                        Some((d.Name().ok()?.to_string(), v))
+                    })
+                    .collect())
+            };
+            for (name, v) in hid_levels().unwrap_or_default() {
+                let nl = name.to_lowercase();
+                if let Some(d) = out.iter_mut().find(|d| {
+                    let dl = d.name.to_lowercase();
+                    d.connected && d.battery.is_none() && (nl.contains(&dl) || dl.contains(&nl))
+                }) {
+                    d.battery = Some(v.min(100));
+                }
             }
         }
     }
@@ -352,7 +379,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut net = Net::default();
         let mut pending: Option<Scan> = None;
         let mut last = None;
-        let mut cmd = Cmd::Refresh;
+        let mut cmd = Cmd::Devices;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
             let devices = matches!(cmd, Cmd::Devices);

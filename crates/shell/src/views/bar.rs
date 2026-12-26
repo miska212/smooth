@@ -101,6 +101,20 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
+        Island::Devices => {
+            let list: Vec<_> = st
+                .net
+                .devices
+                .iter()
+                .filter(|d| d.connected)
+                .map(|d| match d.battery {
+                    Some(b) => format!("{} {}", d.name, smooth_core::i18n::percent(b)),
+                    None => d.name.clone(),
+                })
+                .collect();
+            list.join(", ")
+        }
+        Island::Weather => st.weather.as_ref().map_or_else(String::new, |w| degrees(st, w.temp)),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
     }
@@ -136,6 +150,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
+        Island::Devices => w("Device batteries"),
+        Island::Weather => Some((tr("Weather").to_string(), if st.weather.is_some() { Act::Toggle(What::Weather) } else { Act::Open(What::Settings(Page::Feeds)) })),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
@@ -190,16 +206,125 @@ fn gauge(f: &mut Flow, v: f32, glyph: char) {
     });
 }
 
-pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
-    match s {
-        Sky::Clear if day => "☀️",
-        Sky::Clear => "🌙",
-        Sky::Partly if day => "⛅",
-        Sky::Partly | Sky::Cloudy => "☁️",
-        Sky::Fog => "🌫️",
-        Sky::Rain => "🌧️",
-        Sky::Snow => "🌨️",
-        Sky::Storm => "⛈️",
+/// Draws a crisp, scalable vector weather icon with Direct2D (no emoji).
+pub fn draw_sky(p: &smooth_compose::Painter, r: Rect, sky: Sky, day: bool, c: Palette) {
+    use smooth_core::color::rgb;
+    let s = r.w.min(r.h);
+    if s <= 1.0 {
+        return;
+    }
+    let ox = r.cx() - s / 2.0;
+    let oy = r.cy() - s / 2.0;
+    let pt = |u: f32, v: f32| (ox + u * s, oy + v * s);
+
+    let sun_col = rgb(0xfbbf24);
+    let sun_core = rgb(0xfde68a);
+    let moon_col = if c.dark { rgb(0xe2e8f0) } else { rgb(0x64748b) };
+    let cloud_col = if c.dark { rgb(0xe2e8f0) } else { rgb(0x94a3b8) };
+    let storm_cloud = if c.dark { rgb(0x94a3b8) } else { rgb(0x64748b) };
+    let rain_col = rgb(0x60a5fa);
+    let snow_col = if c.dark { rgb(0xbae6fd) } else { rgb(0x38bdf8) };
+    let fog_col = c.dim;
+
+    let draw_sun = |cx: f32, cy: f32, rad: f32, rays: bool| {
+        let (x, y) = pt(cx, cy);
+        if rays {
+            let inner = rad * 1.38;
+            let outer = rad * 1.82;
+            let w = (s * 0.08).max(1.2);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (sn, cs) = a.sin_cos();
+                p.line((x + inner * s * cs, y + inner * s * sn), (x + outer * s * cs, y + outer * s * sn), w, sun_col);
+            }
+        }
+        p.circle(x, y, rad * s, sun_col);
+        p.circle(x - rad * s * 0.16, y - rad * s * 0.16, rad * s * 0.52, sun_core);
+    };
+
+    let draw_cloud = |cx: f32, cy: f32, scale: f32, col: Color| {
+        let w = 0.72 * scale * s;
+        let h = 0.28 * scale * s;
+        let (x, y) = pt(cx, cy);
+        p.fill(rect(x - w / 2.0, y, w, h), h / 2.0, col);
+        p.circle(x - w * 0.20, y + h * 0.10, 0.21 * scale * s, col);
+        p.circle(x + w * 0.10, y - h * 0.12, 0.25 * scale * s, col);
+    };
+
+    match sky {
+        Sky::Clear if day => draw_sun(0.5, 0.5, 0.23, true),
+        Sky::Clear => {
+            let (x, y) = pt(0.50, 0.50);
+            p.crescent(x, y, 0.34 * s, moon_col);
+        }
+        Sky::Partly => {
+            if day {
+                draw_sun(0.65, 0.34, 0.18, true);
+            } else {
+                let (x, y) = pt(0.66, 0.32);
+                p.crescent(x, y, 0.22 * s, moon_col);
+            }
+            draw_cloud(0.46, 0.54, 0.94, cloud_col);
+        }
+        Sky::Cloudy => {
+            draw_cloud(0.56, 0.42, 0.78, storm_cloud.alpha(0.75));
+            draw_cloud(0.48, 0.52, 0.98, cloud_col);
+        }
+        Sky::Fog => {
+            draw_cloud(0.50, 0.36, 0.88, cloud_col);
+            let lw = (s * 0.085).max(1.3);
+            p.line(pt(0.18, 0.72), pt(0.82, 0.72), lw, fog_col);
+            p.line(pt(0.24, 0.86), pt(0.76, 0.86), lw, fog_col.alpha(0.7));
+        }
+        Sky::Rain => {
+            draw_cloud(0.50, 0.38, 0.92, cloud_col);
+            let lw = (s * 0.09).max(1.4);
+            for dx in [0.30, 0.50, 0.70] {
+                p.line(pt(dx, 0.72), pt(dx - 0.06, 0.89), lw, rain_col);
+            }
+        }
+        Sky::Snow => {
+            draw_cloud(0.50, 0.38, 0.92, cloud_col);
+            let dot = (s * 0.065).max(1.3);
+            for &(u, v) in &[(0.32, 0.75), (0.50, 0.84), (0.68, 0.75), (0.41, 0.89)] {
+                let (x, y) = pt(u, v);
+                p.circle(x, y, dot, snow_col);
+            }
+        }
+        Sky::Storm => {
+            draw_cloud(0.50, 0.35, 0.94, storm_cloud);
+            let lw = (s * 0.08).max(1.3);
+            p.line(pt(0.28, 0.72), pt(0.22, 0.86), lw, rain_col);
+            p.line(pt(0.74, 0.72), pt(0.68, 0.86), lw, rain_col);
+            p.polygon(&[pt(0.54, 0.56), pt(0.41, 0.76), pt(0.51, 0.76), pt(0.45, 0.94), pt(0.62, 0.70), pt(0.52, 0.70)], sun_col);
+        }
+    }
+}
+
+pub fn device_glyph(name: &str) -> char {
+    let n = name.to_ascii_lowercase();
+    if ["headphone", "headset", "airpod", "buds", "earbud", "wh-", "wf-", "beats", "bose", "jbl", "qc", "słuchaw", "audio", "pods"].iter().any(|k| n.contains(k)) {
+        g::HEADPHONES
+    } else if ["speaker", "soundbar", "boombox", "głośnik"].iter().any(|k| n.contains(k)) {
+        g::SPEAKER
+    } else if ["keyboard", "keychron", "mx keys", "klawiatur", "k380", "k780"].iter().any(|k| n.contains(k)) {
+        g::KEYBOARD
+    } else if ["mouse", "mx master", "mx anywhere", "mysz", "viper", "deathadder", "superlight", "g pro", "trackpad", "basilisk", "aerox"].iter().any(|k| n.contains(k)) {
+        g::MOUSE
+    } else if ["controller", "xbox", "dualsense", "dualshock", "gamepad", "joy-con", "pro controller", "pad"].iter().any(|k| n.contains(k)) {
+        g::GAME
+    } else {
+        g::BLUETOOTH
+    }
+}
+
+pub fn battery_color(c: &Palette, percent: u8) -> Color {
+    if percent <= 10 {
+        c.bad
+    } else if percent <= 25 {
+        c.warn
+    } else {
+        c.good
     }
 }
 pub fn degrees(st: &State, t: f32) -> String {
@@ -284,11 +409,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             };
             if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                    f.gap(5.0);
-                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
-                });
+                if !st.cfg.bar.has(Island::Weather) {
+                    chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+                        let (sky, day_flag) = (w.sky, w.day);
+                        f.add(18.0, |ui, r| draw_sky(ui.p, r.center(18.0, 18.0), sky, day_flag, c));
+                        f.gap(5.0);
+                        f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+                    });
+                }
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
@@ -404,6 +532,46 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.icon(g::BOLT, 14.0, c.dim);
                 f.gap(7.0);
                 f.text(tr("AI limits"), 12.5, 400, c.dim);
+            }
+        }
+        Island::Devices => {
+            let mut shown = 0usize;
+            for d in st.net.devices.iter().filter(|d| d.connected && d.battery.is_some()).take(3) {
+                let pct = d.battery.unwrap_or(0);
+                if shown > 0 {
+                    f.gap(10.0);
+                }
+                shown += 1;
+                let glyph = device_glyph(&d.name);
+                let col = battery_color(&c, pct);
+                f.add(24.0, |ui, r| {
+                    ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, pct as f32 / 100.0, col, c.track);
+                    ui.p.icon(glyph, r, 10.5, c.text);
+                });
+                f.gap(5.0);
+                f.sized(&smooth_core::i18n::percent(pct), "88%", 12.5, 600, if pct <= 20 { col } else { c.text });
+            }
+            if shown == 0 {
+                let connected = st.net.devices.iter().filter(|d| d.connected).count();
+                f.icon(g::BLUETOOTH, 14.0, c.dim);
+                f.gap(6.0);
+                if connected > 0 {
+                    f.text(&connected.to_string(), 13.0, 600, c.text);
+                } else {
+                    f.text(tr("Devices"), 12.5, 400, c.dim);
+                }
+            }
+        }
+        Island::Weather => {
+            if let Some(w) = &st.weather {
+                let (sky, day_flag) = (w.sky, w.day);
+                f.add(20.0, |ui, r| draw_sky(ui.p, r.center(20.0, 20.0), sky, day_flag, c));
+                f.gap(6.0);
+                f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+            } else {
+                f.add(20.0, |ui, r| draw_sky(ui.p, r.center(20.0, 20.0), Sky::Partly, true, c));
+                f.gap(6.0);
+                f.text(tr("Weather"), 12.5, 400, c.dim);
             }
         }
         Island::Github => {

@@ -268,6 +268,48 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, col: Color) {
+        if col.a <= 0.0 || width <= 0.0 {
+            return;
+        }
+        if let Some(br) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(a.0, a.1), v2(b.0, b.1), &br, width, &self.gfx.shared.round) }
+        }
+    }
+    pub fn polygon(&self, pts: &[(f32, f32)], col: Color) {
+        if col.a <= 0.0 || pts.len() < 3 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for &(x, y) in &pts[1..] {
+                s.AddLine(v2(x, y));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// A crisp crescent moon cut out geometrically so it stays transparent over live glass.
+    pub fn crescent(&self, x: f32, y: f32, radius: f32, col: Color) {
+        if col.a <= 0.0 || radius <= 0.0 {
+            return;
+        }
+        let geom = unsafe {
+            let Ok(outer) = self.gfx.factory.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }) else { return };
+            let Ok(cut) = self.gfx.factory.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(x + radius * 0.42, y - radius * 0.24), radiusX: radius * 0.86, radiusY: radius * 0.86 }) else {
+                return;
+            };
+            let Ok(path) = self.gfx.factory.CreatePathGeometry() else { return };
+            let Ok(sink) = path.Open() else { return };
+            let ok = outer.CombineWithGeometry(&cut, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink).is_ok() && sink.Close().is_ok();
+            ok.then_some(path)
+        };
+        if let (Some(g), Some(b)) = (geom, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
             let g = self.gfx.factory.CreatePathGeometry().ok()?;

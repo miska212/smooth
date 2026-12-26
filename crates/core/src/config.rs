@@ -17,6 +17,10 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// Which section of the bar an island belongs to: pinned to the left corner, centred, or pinned to the right corner.
+    Zone { Left, Center, Right }
+);
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -100,6 +104,8 @@ pub enum Island {
     Disk,
     Network,
     Ai,
+    Devices,
+    Weather,
     Github,
     ScreenTime,
     Wallpaper,
@@ -117,6 +123,8 @@ impl Island {
         Island::Disk,
         Island::Network,
         Island::Ai,
+        Island::Devices,
+        Island::Weather,
         Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
@@ -185,6 +193,10 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Islands anchored to the left corner of the bar.
+    pub left_corner: Vec<Island>,
+    /// Islands anchored to the right corner of the bar.
+    pub right_corner: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -209,12 +221,47 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn all_islands(&self) -> impl Iterator<Item = Island> + '_ {
+        self.left_corner.iter().chain(self.order.iter()).chain(self.right_corner.iter()).copied()
+    }
+    pub fn has(&self, i: Island) -> bool {
+        self.all_islands().any(|x| x == i)
+    }
+    pub fn zone(&self, i: Island) -> Option<Zone> {
+        if self.left_corner.contains(&i) {
+            Some(Zone::Left)
+        } else if self.order.contains(&i) {
+            Some(Zone::Center)
+        } else if self.right_corner.contains(&i) {
+            Some(Zone::Right)
+        } else {
+            None
+        }
+    }
+    pub fn remove_island(&mut self, i: Island) {
+        if i.fixed() {
+            return;
+        }
+        self.left_corner.retain(|x| *x != i);
+        self.order.retain(|x| *x != i);
+        self.right_corner.retain(|x| *x != i);
+    }
+    pub fn set_zone(&mut self, i: Island, zone: Zone) {
+        self.left_corner.retain(|x| *x != i);
+        self.order.retain(|x| *x != i);
+        self.right_corner.retain(|x| *x != i);
+        match zone {
+            Zone::Left => self.left_corner.push(i),
+            Zone::Center => self.order.push(i),
+            Zone::Right => self.right_corner.push(i),
+        }
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
         } else {
             self.tray_pins.push(key.to_owned());
-            if !self.order.contains(&Island::Tray) {
+            if !self.has(Island::Tray) {
                 let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
                 self.order.insert(at, Island::Tray);
             }
@@ -343,6 +390,8 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            left_corner: vec![],
+            right_corner: vec![],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -451,9 +500,11 @@ impl Config {
             self.general.language = crate::i18n::AUTO.into();
         }
         let mut seen = std::collections::HashSet::new();
+        self.bar.left_corner.retain(|i| seen.insert(*i));
         self.bar.order.retain(|i| seen.insert(*i));
+        self.bar.right_corner.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
-            if !self.bar.order.contains(&must) {
+            if !self.bar.has(must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
@@ -567,5 +618,19 @@ mod tests {
         assert!(c.ai.antigravity);
         assert!(Config::parse("[bar]\nreserve_space = true\n").bar.reserve_space);
         assert!(!Config::parse("[ai]\nantigravity = false\n").ai.antigravity);
+    }
+    #[test]
+    fn corner_zones_move_and_deduplicate_islands() {
+        let mut c = Config::default();
+        c.bar.set_zone(Island::Status, Zone::Right);
+        c.bar.set_zone(Island::Weather, Zone::Left);
+        c.bar.set_zone(Island::Devices, Zone::Right);
+        c.repair();
+        assert_eq!(c.bar.zone(Island::Status), Some(Zone::Right));
+        assert_eq!(c.bar.zone(Island::Weather), Some(Zone::Left));
+        assert_eq!(c.bar.zone(Island::Devices), Some(Zone::Right));
+        assert_eq!(c.bar.all_islands().filter(|i| *i == Island::Status).count(), 1);
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(saved, c);
     }
 }

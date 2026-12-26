@@ -511,7 +511,7 @@ impl App {
                 self.st.drag_island = None;
                 self.shown.held = None;
                 if remove {
-                    self.set(|c| c.bar.order.retain(|o| *o != i));
+                    self.set(|c| c.bar.remove_island(i));
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -553,7 +553,7 @@ impl App {
                 self.st.drag_palette = None;
                 self.shown.held = None;
                 if inserted && !island.fixed() {
-                    self.set(|c| c.bar.order.retain(|o| *o != island));
+                    self.set(|c| c.bar.remove_island(island));
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -647,6 +647,46 @@ impl App {
             smooth_core::config::Edge::Top => y <= band,
         }
     }
+    fn bar_zone_at(&self, n: usize, i: Island, x: f32) -> smooth_core::config::Zone {
+        use smooth_core::config::Zone;
+        let w = self.screens[n].ctx.w;
+        let left_edge = self.screens[n].bar.iter().filter(|(k, _)| *k != i && self.st.cfg.bar.left_corner.contains(k)).map(|(_, s)| s.rect.right()).fold(0.0_f32, f32::max);
+        let right_edge = self.screens[n].bar.iter().filter(|(k, _)| *k != i && self.st.cfg.bar.right_corner.contains(k)).map(|(_, s)| s.rect.x).fold(w, f32::min);
+        let left_band = (w * 0.12).max(left_edge + 36.0).min(w * 0.28);
+        let right_band = (w * 0.88).min(right_edge - 36.0).max(w * 0.72);
+        if x < left_band {
+            Zone::Left
+        } else if x > right_band {
+            Zone::Right
+        } else {
+            Zone::Center
+        }
+    }
+    fn place_island_at(&mut self, n: usize, i: Island, x: f32) {
+        use smooth_core::config::Zone;
+        let zone = self.bar_zone_at(n, i, x);
+        let mut left = self.st.cfg.bar.left_corner.clone();
+        let mut center = self.st.cfg.bar.order.clone();
+        let mut right = self.st.cfg.bar.right_corner.clone();
+        left.retain(|o| *o != i);
+        center.retain(|o| *o != i);
+        right.retain(|o| *o != i);
+        let target = match zone {
+            Zone::Left => &mut left,
+            Zone::Center => &mut center,
+            Zone::Right => &mut right,
+        };
+        let next = self.screens[n].bar.iter().filter(|(k, s)| *k != i && target.contains(k) && s.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|(k, _)| *k);
+        let at = next.and_then(|k| target.iter().position(|o| *o == k)).unwrap_or(target.len());
+        target.insert(at, i);
+        if left != self.st.cfg.bar.left_corner || center != self.st.cfg.bar.order || right != self.st.cfg.bar.right_corner {
+            self.set(|c| {
+                c.bar.left_corner = left;
+                c.bar.order = center;
+                c.bar.right_corner = right;
+            });
+        }
+    }
     fn drag_island(&mut self, n: usize, i: Island, x: f32, y: f32) {
         let customizing = self.panel() == Some(&What::Customize);
         let over_remove = customizing && !self.in_bar_zone(n, y) && !i.fixed();
@@ -658,15 +698,7 @@ impl App {
         if over_remove {
             return;
         }
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
-        order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-        order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
-        }
+        self.place_island_at(n, i, x);
     }
     fn drag_palette_island(&mut self, n: usize, i: Island, x: f32, y: f32) {
         let on_bar = self.in_bar_zone(n, y);
@@ -677,14 +709,7 @@ impl App {
                 *inserted = true;
             }
             self.shown.held = Some((i, x));
-            let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-            let mut order = self.st.cfg.bar.order.clone();
-            order.retain(|o| *o != i);
-            let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-            order.insert(at, i);
-            if order != self.st.cfg.bar.order {
-                self.set(|c| c.bar.order = order);
-            }
+            self.place_island_at(n, i, x);
         } else {
             self.shown.held = None;
             let was_inserted = matches!(self.grab, Grab::PaletteIsland { inserted: true, .. });
@@ -693,7 +718,7 @@ impl App {
                     *inserted = false;
                 }
                 if !i.fixed() {
-                    self.set(|c| c.bar.order.retain(|o| *o != i));
+                    self.set(|c| c.bar.remove_island(i));
                 }
             }
         }

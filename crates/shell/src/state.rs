@@ -230,6 +230,8 @@ pub enum Act {
     Antigravity(bool),
     AddIsland(Island),
     HideIsland(Island),
+    MoveIsland(Island, smooth_core::config::Zone),
+    RefreshDevices,
     ResetBar,
     /// Ask for a new version now.
     LookForUpdate,

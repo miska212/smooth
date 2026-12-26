@@ -416,18 +416,27 @@ impl App {
             }
             Act::AddIsland(i) => {
                 self.set(|c| {
-                    if !c.bar.order.contains(&i) {
+                    if !c.bar.has(i) {
                         c.bar.order.push(i);
                     }
                 });
             }
             Act::HideIsland(i) => {
-                if !i.fixed() {
-                    self.set(|c| c.bar.order.retain(|x| *x != i));
-                }
+                self.set(|c| c.bar.remove_island(i));
+            }
+            Act::MoveIsland(i, zone) => {
+                self.set(|c| c.bar.set_zone(i, zone));
+            }
+            Act::RefreshDevices => {
+                let _ = self.to.net.send(net::Cmd::Devices);
             }
             Act::ResetBar => {
-                self.set(|c| c.bar.order = smooth_core::config::Bar::default().order);
+                self.set(|c| {
+                    let def = smooth_core::config::Bar::default();
+                    c.bar.left_corner = def.left_corner;
+                    c.bar.order = def.order;
+                    c.bar.right_corner = def.right_corner;
+                });
             }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
