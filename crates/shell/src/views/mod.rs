@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod customize;
 pub mod home;
 pub mod menu;
 pub mod quick;
@@ -60,6 +61,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
+        What::Customize => tr("Customize bar").into(),
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
@@ -98,7 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Settings(_) | What::Welcome(_) | What::Customize => VIEW | EDIT | ICONS | UPDATE,
     }
 }
 
@@ -171,6 +173,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
+        What::Customize => customize::size(ctx),
         What::Welcome(_) => welcome::SIZE,
     }
 }
@@ -218,6 +221,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
         }
         What::Settings(p) => settings::draw(ui, *p),
+        What::Customize => customize::draw(ui),
         What::Welcome(n) => welcome::draw(ui, *n),
     }
 }
@@ -230,6 +234,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
+        What::Customize => customize::body(ui),
         What::Update => update::body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}

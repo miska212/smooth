@@ -374,6 +374,10 @@ pub fn github(link: &Link, user: &str) {
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
 }
+/// Where the status line command leaves what Google Antigravity CLI told it.
+pub fn antigravity_file() -> PathBuf {
+    data_dir().join("antigravity.json")
+}
 fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
@@ -386,6 +390,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
+    /// Google Antigravity CLI (`agy`) or its config directory is present on this PC.
+    pub antigravity_cli: bool,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -426,7 +432,17 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
+        let agy_bin = find_agy();
+        let agy_dir = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".gemini").join("antigravity-cli")).is_some_and(|d| d.is_dir());
+        let antigravity_cli = agy_bin.is_some() || agy_dir;
+        if cfg.antigravity {
+            let af = antigravity_file();
+            all.extend(std::fs::read_to_string(&af).ok().and_then(|t| usage::antigravity(&t, age(&af)?)));
+            if let Some(bin) = &agy_bin {
+                all.extend(antigravity_cli_usage(bin));
+            }
+        }
+        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, antigravity_cli, own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -439,12 +455,13 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(own);
         }
         all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
+        // Claude, Codex and Antigravity first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
             "claude" => 0,
             "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+            "antigravity" => 2,
+            _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         // A slow custom source may have kept this worker alive across an account switch.
         if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
@@ -463,6 +480,33 @@ fn fetched(url: &str) -> String {
     kept.retain(|k| k.0 != url);
     kept.push((url.into(), Instant::now(), text.clone()));
     text
+}
+fn find_agy() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for name in ["agy.exe", "agy.cmd"] {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+/// Polls `agy usage --json` at most once every 5 minutes without showing a console window.
+fn antigravity_cli_usage(bin: &std::path::Path) -> Option<Plan> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((at, plan)) = kept.as_ref().filter(|(at, _)| at.elapsed().as_secs() < 290) {
+        let _ = at;
+        return plan.clone();
+    }
+    let out = std::process::Command::new(bin).args(["usage", "--json"]).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
+    let plan = out.status.success().then(|| usage::antigravity(&String::from_utf8_lossy(&out.stdout), os::util::now())).flatten();
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
 }
 type Dated = (std::time::SystemTime, PathBuf);
 /// In the folder of the Claude app: there is one for each edition of it.

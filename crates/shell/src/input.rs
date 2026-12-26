@@ -31,6 +31,7 @@ pub enum Grab {
         x: f32,
         y: f32,
         drag: Option<String>,
+        island: Option<Island>,
         take: Option<u64>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
@@ -39,6 +40,11 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// An island card dragged from the Customize palette down onto the bar.
+    PaletteIsland {
+        island: Island,
+        inserted: bool,
+    },
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -125,29 +131,46 @@ impl App {
                     self.take_out(id, scale);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
+            Grab::Press { slot, place, x: px, y: py, drag, island, button, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
                     return;
                 }
-                match (slot, drag.clone()) {
-                    (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
+                let customizing = self.panel() == Some(&What::Customize);
+                match (slot, drag.clone(), *island) {
+                    (Slot::Sheet, _, Some(i)) if customizing && far > ISLAND_DRAG => {
                         let place = *place;
                         self.hide_tip();
-                        self.feel(n, Slot::Bar(Island::Apps), place, None);
-                        self.grab = Grab::App(key, h);
-                        self.drag_app(n, x);
+                        self.feel(n, Slot::Sheet, place, None);
+                        self.grab = Grab::PaletteIsland { island: i, inserted: false };
+                        self.drag_palette_island(n, i, x, y);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), _, _) if customizing && far > ISLAND_DRAG => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
                         self.grab = Grab::Island(i);
-                        self.drag_island(n, i, x);
+                        self.drag_island(n, i, x, y);
                     }
-                    (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
+                    (Slot::Bar(Island::Apps), Some(key), _) if !customizing && far > APP_DRAG => {
+                        let place = *place;
+                        self.hide_tip();
+                        self.feel(n, Slot::Bar(Island::Apps), place, None);
+                        self.grab = Grab::App(key, h);
+                        self.drag_app(n, x);
+                    }
+                    (Slot::Bar(i), None, _) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                        let i = *i;
+                        let place = *place;
+                        self.hide_tip();
+                        self.squeeze(n, Slot::Bar(i), false);
+                        self.feel(n, Slot::Bar(i), place, None);
+                        self.grab = Grab::Island(i);
+                        self.drag_island(n, i, x, y);
+                    }
+                    (Slot::Pop, None, _) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
                         let Some((Act::Window(win), r)) = self.screens[n].spot(Slot::Pop, place).map(|(s, r)| (s.act.clone(), r)) else { return };
                         let home = self.screens[n].nest(&self.st).unwrap_or_default();
@@ -174,7 +197,11 @@ impl App {
             Grab::App(..) => self.drag_app(n, x),
             Grab::Island(i) => {
                 let i = *i;
-                self.drag_island(n, i, x);
+                self.drag_island(n, i, x, y);
+            }
+            Grab::PaletteIsland { island, .. } => {
+                let i = *island;
+                self.drag_palette_island(n, i, x, y);
             }
             Grab::Window => {}
         }
@@ -373,7 +400,7 @@ impl App {
             self.keep_open(h);
         }
         // Back from another window to one of ours that stayed open.
-        if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Welcome(_))) && wins::foreground() != h {
+        if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Customize | What::Welcome(_))) && wins::foreground() != h {
             self.keep_open(h);
         }
         win::capture(Some(h));
@@ -393,7 +420,7 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), island: spot.island, take: spot.take }
             }
         };
     }
@@ -440,6 +467,10 @@ impl App {
                 if hit != Some((slot, Some(place))) || spot.label != label {
                     return;
                 }
+                // While customizing the bar, a plain click on a bar island does not launch apps or close Customize mode.
+                if self.panel() == Some(&What::Customize) && matches!(slot, Slot::Bar(_)) && button == Button::Left {
+                    return;
+                }
                 let at = At { monitor, slot, from, x, y };
                 match button {
                     Button::Left => self.act(spot.act, at),
@@ -475,7 +506,17 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Island(..) => {
+            Grab::Island(i) => {
+                let remove = self.st.drag_island == Some((i, true)) && !i.fixed();
+                self.st.drag_island = None;
+                self.shown.held = None;
+                if remove {
+                    self.set(|c| c.bar.order.retain(|o| *o != i));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Grab::PaletteIsland { .. } => {
+                self.st.drag_palette = None;
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
@@ -504,7 +545,16 @@ impl App {
                 }
             }
             Grab::Island(..) => {
+                self.st.drag_island = None;
                 self.shown.held = None;
+                self.dirty |= topic::VIEW;
+            }
+            Grab::PaletteIsland { island, inserted } => {
+                self.st.drag_palette = None;
+                self.shown.held = None;
+                if inserted && !island.fixed() {
+                    self.set(|c| c.bar.order.retain(|o| *o != island));
+                }
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => {
@@ -589,9 +639,25 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
-    fn drag_island(&mut self, n: usize, i: Island, x: f32) {
+    fn in_bar_zone(&self, n: usize, y: f32) -> bool {
+        let h = self.screens[n].ctx.h;
+        let band = crate::layout::STRIP + 24.0;
+        match self.st.cfg.bar.edge {
+            smooth_core::config::Edge::Bottom => y >= h - band,
+            smooth_core::config::Edge::Top => y <= band,
+        }
+    }
+    fn drag_island(&mut self, n: usize, i: Island, x: f32, y: f32) {
+        let customizing = self.panel() == Some(&What::Customize);
+        let over_remove = customizing && !self.in_bar_zone(n, y) && !i.fixed();
+        if customizing {
+            self.st.drag_island = Some((i, over_remove));
+        }
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
+        if over_remove {
+            return;
+        }
         // The first island to the right of the pointer comes after it.
         let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
@@ -600,6 +666,36 @@ impl App {
         order.insert(at, i);
         if order != self.st.cfg.bar.order {
             self.set(|c| c.bar.order = order);
+        }
+    }
+    fn drag_palette_island(&mut self, n: usize, i: Island, x: f32, y: f32) {
+        let on_bar = self.in_bar_zone(n, y);
+        self.st.drag_palette = Some((i, on_bar));
+        self.dirty |= topic::VIEW;
+        if on_bar {
+            if let Grab::PaletteIsland { inserted, .. } = &mut self.grab {
+                *inserted = true;
+            }
+            self.shown.held = Some((i, x));
+            let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+            let mut order = self.st.cfg.bar.order.clone();
+            order.retain(|o| *o != i);
+            let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
+            order.insert(at, i);
+            if order != self.st.cfg.bar.order {
+                self.set(|c| c.bar.order = order);
+            }
+        } else {
+            self.shown.held = None;
+            let was_inserted = matches!(self.grab, Grab::PaletteIsland { inserted: true, .. });
+            if was_inserted {
+                if let Grab::PaletteIsland { inserted, .. } = &mut self.grab {
+                    *inserted = false;
+                }
+                if !i.fixed() {
+                    self.set(|c| c.bar.order.retain(|o| *o != i));
+                }
+            }
         }
     }
 

@@ -1,8 +1,9 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, feat/customize-overlay-antigravity]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

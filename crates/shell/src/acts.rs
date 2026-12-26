@@ -398,6 +398,37 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
+            Act::Antigravity(on) => {
+                if on {
+                    let done = crate::install::antigravity_setup();
+                    self.set(|c| c.ai.antigravity = true);
+                    match done {
+                        Ok(()) => self.say("Antigravity", tr("Connected. Limits sync automatically from Antigravity CLI.")),
+                        Err(_) => self.say("Antigravity", tr("Enabled. Install Antigravity CLI (agy) to sync quotas automatically.")),
+                    }
+                } else {
+                    let _ = crate::install::antigravity_undo();
+                    self.set(|c| c.ai.antigravity = false);
+                }
+                self.after(Tick::Limits, 0);
+                self.st.antigravity_ready = crate::install::antigravity_ready();
+                self.dirty |= topic::VIEW | topic::LIMITS;
+            }
+            Act::AddIsland(i) => {
+                self.set(|c| {
+                    if !c.bar.order.contains(&i) {
+                        c.bar.order.push(i);
+                    }
+                });
+            }
+            Act::HideIsland(i) => {
+                if !i.fixed() {
+                    self.set(|c| c.bar.order.retain(|x| *x != i));
+                }
+            }
+            Act::ResetBar => {
+                self.set(|c| c.bar.order = smooth_core::config::Bar::default().order);
+            }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {

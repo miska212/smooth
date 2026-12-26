@@ -167,6 +167,7 @@ pub fn failed(e: &Error) {
 // is the documented way to know, and needs no access to the user's account.
 
 const FLAG: &str = "--claude-statusline";
+const AGY_FLAG: &str = "--antigravity-statusline";
 
 fn claude_settings() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
@@ -290,6 +291,116 @@ pub fn claude_line() {
     let left = if ai.count == smooth_core::config::Count::Left { " left" } else { "" };
     let mut out = v.pointer("/model/display_name").and_then(|m| m.as_str()).unwrap_or("Claude").to_string();
     for w in plan.iter().flat_map(|p| &p.windows) {
+        out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
+    }
+    println!("{out}");
+}
+
+// Antigravity CLI also supports a documented `statusLine` command in `~/.gemini/antigravity-cli/settings.json`
+// that receives live session & quota JSON on stdin.
+
+fn antigravity_settings() -> PathBuf {
+    folder("USERPROFILE", ".gemini").join("antigravity-cli").join("settings.json")
+}
+fn antigravity_earlier_line() -> PathBuf {
+    util::data_dir().join("antigravity-line.txt")
+}
+fn read_json_map(p: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match std::fs::read_to_string(p) {
+        Ok(t) if t.trim().is_empty() => Ok(Default::default()),
+        Ok(t) => match serde_json::from_str(t.trim_start_matches('\u{feff}')) {
+            Ok(serde_json::Value::Object(m)) => Ok(m),
+            _ => Err(format!("{}: {}", tr("This file cannot be read"), p.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+fn write_json_map(p: &Path, m: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(m)).map_err(|e| e.to_string())?;
+    write_atomic(p, (text + "\n").as_bytes()).map_err(|e| e.to_string())
+}
+fn copy_for<'a>(line: &'a str, flag: &str) -> Option<&'a Path> {
+    let before = line.split_once(flag)?.0.trim();
+    let p = before.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(before);
+    (Path::new(p).is_absolute() && !p.contains('"') && p.matches(':').count() == 1).then_some(Path::new(p))
+}
+pub fn antigravity_ready() -> bool {
+    let p = antigravity_settings();
+    read_json_map(&p).is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(AGY_FLAG) && copy_for(l, AGY_FLAG).is_none_or(|x| x.is_file())))
+}
+pub fn antigravity_setup() -> Result<(), String> {
+    let p = antigravity_settings();
+    let gemini_dir = folder("USERPROFILE", ".gemini");
+    if !gemini_dir.is_dir() {
+        return Err(tr("Antigravity CLI was not found on this computer").into());
+    }
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let mut m = read_json_map(&p)?;
+    match line_of(&m) {
+        Some(c) if c.contains(AGY_FLAG) => {}
+        Some(c) => write_atomic(&antigravity_earlier_line(), c.as_bytes()).map_err(|e| e.to_string())?,
+        None => {
+            let _ = std::fs::remove_file(antigravity_earlier_line());
+        }
+    }
+    let backup = before_us(&p);
+    if p.exists() && !backup.exists() {
+        std::fs::copy(&p, &backup).map_err(|e| e.to_string())?;
+    }
+    let path = util::short_path(&exe()).replace('\\', "/");
+    let path = if path.contains(' ') { format!("\"{path}\"") } else { path };
+    let mut line = m.get("statusLine").and_then(|l| l.as_object()).cloned().unwrap_or_default();
+    line.insert("type".into(), "command".into());
+    line.insert("command".into(), format!("{path} {AGY_FLAG}").into());
+    line.insert("enabled".into(), true.into());
+    m.insert("statusLine".into(), line.into());
+    write_json_map(&p, m)
+}
+pub fn antigravity_undo() -> Result<(), String> {
+    let _ = std::fs::remove_file(crate::jobs::antigravity_file());
+    let p = antigravity_settings();
+    if !p.exists() {
+        return Ok(());
+    }
+    let mut m = read_json_map(&p)?;
+    if !line_of(&m).is_some_and(|c| c.contains(AGY_FLAG)) {
+        return Ok(());
+    }
+    match std::fs::read_to_string(antigravity_earlier_line()) {
+        Ok(c) => m["statusLine"]["command"] = c.into(),
+        Err(_) => {
+            m.shift_remove("statusLine");
+        }
+    }
+    write_json_map(&p, m)
+}
+pub fn antigravity_line() {
+    let mut json = String::new();
+    let _ = std::io::stdin().read_to_string(&mut json);
+    let plan = smooth_core::usage::antigravity(&json, util::now());
+    if plan.is_some() {
+        let _ = write_atomic(&crate::jobs::antigravity_file(), json.as_bytes());
+    }
+    if let Ok(line) = std::fs::read_to_string(antigravity_earlier_line()) {
+        let bash = (std::env::var_os("MSYSTEM").is_some() || std::env::var_os("SHELL").is_some()).then(git_bash).flatten();
+        let args = if bash.is_some() { &["-c"][..] } else { &["-NoProfile", "-Command"][..] };
+        let mut c = Command::new(bash.unwrap_or("powershell.exe".into()));
+        c.args(args).arg(line).stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
+        if let Ok(mut p) = c.spawn() {
+            if let Some(mut i) = p.stdin.take() {
+                let _ = i.write_all(json.as_bytes());
+            }
+            let _ = p.wait();
+            return;
+        }
+    }
+    let ai = smooth_core::config::Config::load(&crate::app::file("config.toml")).ai;
+    let left = if ai.count == smooth_core::config::Count::Left { " left" } else { "" };
+    let mut out = "Antigravity".to_string();
+    for w in plan.iter().flat_map(|p| &p.windows).filter(|w| w.label.is_empty()) {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");

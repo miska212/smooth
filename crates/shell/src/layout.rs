@@ -106,6 +106,12 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
+/// Full-screen customization sheet sitting cleanly above (or below) the live bar.
+pub fn customize(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
+    let x = ((ctx.w - s.0) / 2.0).max(MARGIN).round();
+    let y = if st.cfg.bar.edge == Edge::Bottom { (ctx.h - STRIP - 16.0 - s.1).max(MARGIN).round() } else { (STRIP + 16.0).min((ctx.h - s.1 - MARGIN).max(MARGIN)).round() };
+    rect(x, y, s.0, s.1)
+}
 
 #[cfg(test)]
 mod tests {

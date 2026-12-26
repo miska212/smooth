@@ -269,6 +269,84 @@ pub fn t3(json: &str) -> Option<Plan> {
     })
 }
 
+/// What Google Antigravity CLI passes to its `statusLine` command on stdin or prints from `agy usage --json`.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let seen = v.get("timestamp").or_else(|| v.get("checkedAt")).or_else(|| v.get("checked_at")).and_then(moment).unwrap_or(seen);
+    let container = v
+        .get("quotas")
+        .or_else(|| v.get("quota"))
+        .or_else(|| v.get("model_quotas"))
+        .or_else(|| v.get("modelQuotas"))
+        .or_else(|| v.get("rate_limits"))
+        .or_else(|| v.get("rateLimits"))
+        .or_else(|| v.get("buckets"))
+        .unwrap_or(&v);
+
+    let parse_bucket = |key: &str, w: &Value| -> Option<Window> {
+        if !w.is_object() || w.get("disabled").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let used = if let Some(u) = num(w, &["used_percentage", "usedPercentage", "used_percent", "usedPercent"]) {
+            u
+        } else if let Some(u) = num(w, &["used_fraction", "usedFraction"]) {
+            u * 100.0
+        } else if let Some(r) = num(w, &["remaining_fraction", "remainingFraction"]) {
+            (1.0 - r) * 100.0
+        } else if let Some(r) = num(w, &["remaining_percentage", "remainingPercentage", "remaining_percent", "remainingPercent"]) {
+            100.0 - r
+        } else {
+            return None;
+        };
+        let lower = key.to_ascii_lowercase();
+        let length =
+            num(w, &["window_minutes", "windowMinutes", "windowDurationMins"]).map(|m| length(Some(m))).or_else(|| num(w, &["window_seconds", "windowSeconds"]).map(secs)).unwrap_or_else(|| {
+                if lower.contains("week") || lower.contains("7d") || lower.contains("seven") {
+                    7 * DAY
+                } else if lower.contains("month") || lower.contains("30d") {
+                    30 * DAY
+                } else {
+                    5 * 3600
+                }
+            });
+        let resets_at = w
+            .get("reset_time")
+            .or_else(|| w.get("resetTime"))
+            .or_else(|| w.get("resets_at"))
+            .or_else(|| w.get("resetsAt"))
+            .and_then(moment)
+            .or_else(|| num(w, &["reset_in_seconds", "resetInSeconds", "resets_in_seconds"]).map(|s| seen + secs(s)))
+            .unwrap_or(0);
+        let raw_label = w.get("label").or_else(|| w.get("name")).and_then(Value::as_str).unwrap_or_default();
+        let label = if !raw_label.is_empty() && !["Session", "Weekly", "Monthly", "Overall", "Gemini"].contains(&raw_label) {
+            raw_label.to_string()
+        } else if lower.starts_with("3p") || lower.contains("third") {
+            "3P".into()
+        } else {
+            String::new()
+        };
+        Some(Window { label, used: used.clamp(0.0, 100.0) as f32, resets_at, length })
+    };
+
+    let mut windows = vec![];
+    if let Some(map) = container.as_object() {
+        for (k, val) in map {
+            if let Some(w) = parse_bucket(k, val) {
+                windows.push(w);
+            }
+        }
+    } else if let Some(arr) = container.as_array() {
+        for item in arr {
+            let key = item.get("id").or_else(|| item.get("bucket")).or_else(|| item.get("name")).and_then(Value::as_str).unwrap_or_default();
+            if let Some(w) = parse_bucket(key, item) {
+                windows.push(w);
+            }
+        }
+    }
+    windows.sort_by_key(|w| (!w.label.is_empty(), w.length));
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
+}
+
 /// Numbers somebody writes down for us: one account, a list of them, or `{"accounts": […]}`.
 /// `{"name": "…", "windows": [{"label": "…", "used": 42, "of": 100, "resets_at": …, "minutes": 10080}]}`
 pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
@@ -444,5 +522,29 @@ mod tests {
     #[test]
     fn says_it_once() {
         assert_eq!([turn(89.0, 91.0), turn(91.0, 95.0), turn(95.0, 89.0), turn(95.0, 0.0), turn(0.0, 10.0)], [Some(Turn::NearlyOut), None, None, Some(Turn::Fresh), None]);
+    }
+    #[test]
+    fn reads_antigravity_quotas() {
+        let json = r#"{
+            "quotas": {
+                "gemini-5h": {"remaining_fraction": 0.72, "reset_in_seconds": 3600},
+                "gemini-weekly": {"remaining_fraction": 0.4, "reset_time": "1970-01-02T00:00:00Z"},
+                "3p-5h": {"remaining_fraction": 0.9, "reset_in_seconds": 1800},
+                "disabled-bucket": {"remaining_fraction": 0.0, "disabled": true}
+            }
+        }"#;
+        let p = antigravity(json, 1000).unwrap();
+        assert_eq!((p.id.as_str(), p.name.as_str(), p.maker.as_str(), p.seen), ("antigravity", "Antigravity", "Antigravity", 1000));
+        assert_eq!(p.windows.len(), 3);
+        assert_eq!(p.windows[0].label, "");
+        assert!((p.windows[0].used - 28.0).abs() < 0.01);
+        assert_eq!((p.windows[0].resets_at, p.windows[0].length), (4600, 18000));
+        assert_eq!(p.windows[1].label, "");
+        assert!((p.windows[1].used - 60.0).abs() < 0.01);
+        assert_eq!((p.windows[1].resets_at, p.windows[1].length), (DAY, 7 * DAY));
+        assert_eq!(p.windows[2].label, "3P");
+        assert!((p.windows[2].used - 10.0).abs() < 0.01);
+        assert_eq!(antigravity("{}", 0), None);
+        assert_eq!(antigravity("not json", 0), None);
     }
 }

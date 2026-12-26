@@ -238,6 +238,8 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            l.section(tr("Customization"));
+            l.button(tr("Customize bar"), tr("Open the full-screen editor to drag segments onto the bar, hide them or change their order"), tr("Customize"), Act::Open(What::Customize));
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -255,7 +257,7 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                Hide::Never => l.toggle(tr("Overlay applications"), tr("Windows can reach the screen edge behind the bar"), !cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
@@ -389,6 +391,13 @@ fn rows(l: &mut List, p: Page) {
             ways.retain(|w| w.1 != Claude::App || st.found.claude);
             l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            let agy_sub = match (cfg.ai.antigravity, st.antigravity_ready, st.found.antigravity_cli) {
+                (true, true, _) => tr("Connected: limits update while you use Antigravity"),
+                (true, false, true) => tr("Syncs automatically via Antigravity CLI (agy)"),
+                (true, false, false) => tr("Waiting for Antigravity CLI (agy) on this PC"),
+                (false, _, _) => tr("Syncs your Google Antigravity quotas via CLI statusLine or agy usage"),
+            };
+            l.switch("Antigravity", agy_sub, cfg.ai.antigravity, Act::Antigravity(!cfg.ai.antigravity));
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {

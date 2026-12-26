@@ -44,6 +44,7 @@ pub enum What {
     Menu(Menu),
     Tip(String),
     Settings(Page),
+    Customize,
     Welcome(u8),
 }
 
@@ -226,6 +227,10 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     Claude(Claude),
+    Antigravity(bool),
+    AddIsland(Island),
+    HideIsland(Island),
+    ResetBar,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -433,6 +438,11 @@ pub struct State {
     /// The main one of the screens with a bar.
     pub main: isize,
     pub claude_ready: bool,
+    pub antigravity_ready: bool,
+    /// While customizing: an island being dragged from the bar, and whether it is over the hide zone.
+    pub drag_island: Option<(Island, bool)>,
+    /// While customizing: an island being dragged from the palette, and whether it is currently over the bar.
+    pub drag_palette: Option<(Island, bool)>,
     pub autostart: bool,
 }
 
@@ -513,6 +523,9 @@ impl State {
             monitor: 0,
             main: 0,
             claude_ready: false,
+            antigravity_ready: false,
+            drag_island: None,
+            drag_palette: None,
             autostart: false,
         }
     }

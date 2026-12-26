@@ -118,6 +118,8 @@ pub struct Spot {
     pub tip: Option<String>,
     /// Can be dragged along the bar.
     pub drag: Option<String>,
+    /// An island card in the Customize palette that can be dragged onto the bar.
+    pub island: Option<smooth_core::config::Island>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -235,6 +237,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            island: None,
             take: None,
             pic: None,
         });

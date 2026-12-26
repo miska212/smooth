@@ -292,6 +292,8 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    /// Read what Google Antigravity CLI tells (statusLine hook and `agy usage --json`).
+    pub antigravity: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -345,7 +347,7 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
-            reserve_space: true,
+            reserve_space: false,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,
@@ -392,7 +394,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, antigravity: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -557,5 +559,13 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn overlay_mode_and_antigravity_enabled_by_default() {
+        let c = Config::default();
+        assert!(!c.bar.reserve_space);
+        assert!(c.ai.antigravity);
+        assert!(Config::parse("[bar]\nreserve_space = true\n").bar.reserve_space);
+        assert!(!Config::parse("[ai]\nantigravity = false\n").ai.antigravity);
     }
 }
