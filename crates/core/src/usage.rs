@@ -293,10 +293,9 @@ pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
             u * 100.0
         } else if let Some(r) = num(w, &["remaining_fraction", "remainingFraction"]) {
             (1.0 - r) * 100.0
-        } else if let Some(r) = num(w, &["remaining_percentage", "remainingPercentage", "remaining_percent", "remainingPercent"]) {
-            100.0 - r
         } else {
-            return None;
+            let r = num(w, &["remaining_percentage", "remainingPercentage", "remaining_percent", "remainingPercent"])?;
+            100.0 - r
         };
         let lower = key.to_ascii_lowercase();
         let length =
